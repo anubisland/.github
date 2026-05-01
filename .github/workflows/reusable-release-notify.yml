@@ -1,0 +1,44 @@
+name: Reusable Release Notification
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: 'The release tag'
+        required: true
+        type: string
+      release-name:
+        description: 'Human-readable release name'
+        required: true
+        type: string
+      repo-name:
+        description: 'Repository name (defaults to github.repository)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post release summary
+        run: |
+          REPO="${{ inputs.repo-name }}"
+          if [ -z "$REPO" ]; then
+            REPO="${{ github.repository }}"
+          fi
+          TAG="${{ inputs.release-tag }}"
+          NAME="${{ inputs.release-name }}"
+
+          echo "## Release Published" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Repository | \`${REPO}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tag | \`${TAG}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Release | ${NAME} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Link | https://github.com/${REPO}/releases/tag/${TAG} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo ":white_check_mark: Release completed at $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
+
+          echo "Release notification posted for ${NAME} (${TAG}) in ${REPO}"
