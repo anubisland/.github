@@ -1,0 +1,124 @@
+name: self-test docs-changelog-gate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'actions/docs-changelog-gate/**'
+      - '.github/workflows/release-hygiene-gate.yml'
+      - '.github/workflows/self-test.yml'
+      - 'CHANGELOG.md'
+      - 'README.md'
+      - 'docs/**'
+  pull_request:
+    paths:
+      - 'actions/docs-changelog-gate/**'
+      - '.github/workflows/release-hygiene-gate.yml'
+      - '.github/workflows/self-test.yml'
+      - 'CHANGELOG.md'
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+jobs:
+  pass-path:
+    name: pass — repo as-is should satisfy the gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: gate
+        uses: ./actions/docs-changelog-gate
+        with:
+          enforce: fail
+      - name: Assert verdict=pass
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.gate.outputs.verdict }}" != "pass" ]; then
+            echo "::error::expected verdict=pass, got '${{ steps.gate.outputs.verdict }}'"
+            exit 1
+          fi
+
+  fail-path-missing-guides:
+    name: fail — missing docs/guides must trip the gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Drop docs/guides on a synthetic commit
+        run: |
+          set -euo pipefail
+          git rm -rf docs/guides >/dev/null
+          git -c user.email=ci@anubisland.local -c user.name=ci \
+            commit -m "synthetic: drop docs/guides for self-test"
+      - id: gate
+        uses: ./actions/docs-changelog-gate
+        with:
+          enforce: warn        # keep CI green; verify verdict via output
+      - name: Assert verdict=warn (would-have-failed)
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.gate.outputs.verdict }}" != "warn" ]; then
+            echo "::error::expected verdict=warn (gate would have FAILED), got '${{ steps.gate.outputs.verdict }}'"
+            exit 1
+          fi
+
+  fail-path-missing-readme:
+    name: fail — missing README.md must trip the gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Drop README.md on a synthetic commit
+        run: |
+          set -euo pipefail
+          git rm -f README.md >/dev/null
+          git -c user.email=ci@anubisland.local -c user.name=ci \
+            commit -m "synthetic: drop README.md for self-test"
+      - id: gate
+        uses: ./actions/docs-changelog-gate
+        with:
+          enforce: warn
+      - name: Assert verdict=warn (would-have-failed)
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.gate.outputs.verdict }}" != "warn" ]; then
+            echo "::error::expected verdict=warn (gate would have FAILED), got '${{ steps.gate.outputs.verdict }}'"
+            exit 1
+          fi
+
+  fail-path-broken-readme-link:
+    name: fail — README link to missing path must trip the gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Append a dangling link to README.md
+        run: |
+          set -euo pipefail
+          printf '\n\n[broken](does/not/exist.md)\n' >> README.md
+          git -c user.email=ci@anubisland.local -c user.name=ci \
+            commit -am "synthetic: dangling README link for self-test"
+      - id: gate
+        uses: ./actions/docs-changelog-gate
+        with:
+          enforce: warn
+      - name: Assert verdict=warn (would-have-failed)
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.gate.outputs.verdict }}" != "warn" ]; then
+            echo "::error::expected verdict=warn (gate would have FAILED), got '${{ steps.gate.outputs.verdict }}'"
+            exit 1
+          fi

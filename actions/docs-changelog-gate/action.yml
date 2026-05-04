@@ -1,0 +1,137 @@
+name: docs-changelog-gate
+description: Fails the release when CHANGELOG/docs hygiene is missing.
+inputs:
+  changelog-path:
+    required: false
+    default: CHANGELOG.md
+  docs-root:
+    required: false
+    default: docs
+  guides-subdir:
+    required: false
+    default: guides
+  allow-list-extra:
+    required: false
+    default: ""
+  enforce:
+    required: false
+    default: fail
+outputs:
+  verdict:
+    description: pass | fail | warn
+    value: ${{ steps.evaluate.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve previous release tag
+      id: prev
+      shell: bash
+      run: |
+        set -euo pipefail
+        prev=$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || echo "")
+        echo "prev_tag=${prev}" >> "$GITHUB_OUTPUT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+
+    - name: Compute changed paths since previous release
+      id: diff
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${{ steps.prev.outputs.prev_tag }}" ]; then
+          base="${{ steps.prev.outputs.prev_tag }}"
+        else
+          base="$(git rev-list --max-parents=0 HEAD | tail -1)"
+        fi
+        git diff --name-only "${base}"...HEAD > .release-changed-paths.txt
+        echo "Changed paths:"
+        cat .release-changed-paths.txt
+
+    - name: Evaluate hygiene gate
+      id: evaluate
+      shell: bash
+      env:
+        CHANGELOG_PATH: ${{ inputs.changelog-path }}
+        DOCS_ROOT: ${{ inputs.docs-root }}
+        GUIDES_SUBDIR: ${{ inputs.guides-subdir }}
+        ENFORCE: ${{ inputs.enforce }}
+        EXTRA_ALLOW: ${{ inputs.allow-list-extra }}
+      run: |
+        set -euo pipefail
+        today=$(date -u +%Y-%m-%d)
+        verdict=pass
+        reasons=()
+
+        # 1. Changelog requirement (only when user-visible diff present)
+        allow='^\.github/|^\.gitignore$|^\.editorconfig$|^\.vscode/|^\.idea/|^docs/internal/|^scripts/ci/|.*\.md$'
+        if [ -n "${EXTRA_ALLOW}" ]; then
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            allow="$allow|$line"
+          done <<< "${EXTRA_ALLOW}"
+        fi
+        user_visible=$(grep -Ev "$allow" .release-changed-paths.txt || true)
+        if [ -n "$user_visible" ]; then
+          if grep -qE "^${CHANGELOG_PATH}$" .release-changed-paths.txt; then
+            :
+          elif [ -f "${CHANGELOG_PATH}" ] && head -50 "${CHANGELOG_PATH}" | grep -q "${today}"; then
+            :
+          else
+            verdict=fail
+            reasons+=("CHANGELOG.md was not updated for a user-visible release (today=${today}).")
+          fi
+        fi
+
+        # 2. README + docs tree + at least one guide
+        [ -f README.md ] || { verdict=fail; reasons+=("README.md missing"); }
+        [ -d "${DOCS_ROOT}" ] || { verdict=fail; reasons+=("${DOCS_ROOT}/ tree missing"); }
+        if [ -d "${DOCS_ROOT}/${GUIDES_SUBDIR}" ]; then
+          guide_count=$(find "${DOCS_ROOT}/${GUIDES_SUBDIR}" -maxdepth 3 -type f -name '*.md' | wc -l | tr -d ' ')
+        else
+          guide_count=0
+        fi
+        if [ "${guide_count:-0}" -lt 1 ]; then
+          verdict=fail
+          reasons+=("${DOCS_ROOT}/${GUIDES_SUBDIR} must contain at least one *.md user guide")
+        fi
+
+        # 3. README link / code-block smoke
+        if [ -f README.md ]; then
+          # 3a. local link/path resolution
+          while read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in http*|mailto:*|"#"*) continue ;; esac
+            target="${path%%#*}"
+            [ -z "$target" ] && continue
+            if [ ! -e "$target" ]; then
+              verdict=fail
+              reasons+=("README links to missing path: $target")
+            fi
+          done < <(grep -oE '\]\(([^)]+)\)' README.md | sed -E 's/^\]\(//; s/\)$//')
+
+          # 3b. fenced bash/sh blocks → shellcheck syntax pass (non-execution)
+          if command -v shellcheck >/dev/null 2>&1; then
+            awk '/^```(bash|sh)$/{flag=1; next} /^```$/{flag=0} flag' README.md > .readme-shells.sh || true
+            if [ -s .readme-shells.sh ]; then
+              shellcheck -S warning .readme-shells.sh || {
+                verdict=fail
+                reasons+=("README fenced bash/sh blocks failed shellcheck -S warning")
+              }
+            fi
+          fi
+        fi
+
+        echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
+        if [ "${verdict}" = "pass" ]; then
+          echo "::notice::release-hygiene-gate passed"
+          exit 0
+        fi
+        for r in "${reasons[@]}"; do
+          echo "::error::${r}"
+        done
+        if [ "${ENFORCE}" = "warn" ]; then
+          echo "::warning::release-hygiene-gate would have FAILED (enforce=warn)"
+          echo "verdict=warn" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        exit 1

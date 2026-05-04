@@ -1,0 +1,52 @@
+name: release-hygiene-gate
+
+on:
+  workflow_call:
+    inputs:
+      changelog-path:
+        description: Path to the changelog file
+        required: false
+        type: string
+        default: CHANGELOG.md
+      docs-root:
+        description: Root of the docs tree
+        required: false
+        type: string
+        default: docs
+      guides-subdir:
+        description: Subdirectory under docs-root that must contain at least one guide
+        required: false
+        type: string
+        default: guides
+      allow-list-extra:
+        description: Additional regexes (newline-separated) treated as chore/CI for the changelog check
+        required: false
+        type: string
+        default: ""
+      enforce:
+        description: "fail | warn — when warn, exits 0 but emits a notice (used during rollout)"
+        required: false
+        type: string
+        default: fail
+    outputs:
+      verdict:
+        description: pass | fail | warn
+        value: ${{ jobs.gate.outputs.verdict }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: gate
+        uses: anubisland/.github/actions/docs-changelog-gate@v1
+        with:
+          changelog-path: ${{ inputs.changelog-path }}
+          docs-root: ${{ inputs.docs-root }}
+          guides-subdir: ${{ inputs.guides-subdir }}
+          allow-list-extra: ${{ inputs.allow-list-extra }}
+          enforce: ${{ inputs.enforce }}
